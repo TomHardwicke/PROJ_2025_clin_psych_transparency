@@ -62,6 +62,22 @@ theme_custom <- function () {
 # Define a "not in" operator
 `%notin%` <- Negate(`%in%`)
 
+# Format to two significant figures, keeping trailing zeros (8.0 rather than 8) but no dangling point (14 rather than 14.)
+fmt_sf2 <- function(x) sub("\\.$", "", formatC(signif(x, 2), digits = 2, format = "fg", flag = "#"))
+
+# Change in prevalence between 2012 and 2024 (percentage points) with a 95% Newcombe hybrid score CI.
+# `by_year` is a *_by_year object from count_prop_ci_by(); `...` filters it to the level of interest
+# (e.g., prereg_access_status == "YES").
+pp_change <- function(by_year, ...) {
+  x   <- by_year %>% filter(...)
+  n12 <- x %>% filter(year == "2012") %>% pull(n); N12 <- x %>% filter(year == "2012") %>% pull(N)
+  n24 <- x %>% filter(year == "2024") %>% pull(n); N24 <- x %>% filter(year == "2024") %>% pull(N)
+  ci  <- DescTools::BinomDiffCI(x1 = n24, n1 = N24, x2 = n12, n2 = N12, conf.level = 0.95, method = "score") * 100
+  sep <- ifelse(ci[1, "lwr.ci"] < 0, " to ", "–")  # avoid "-3.2–15"
+  paste0(ifelse(ci[1, "est"] > 0, "+", ""), fmt_sf2(ci[1, "est"]), " percentage points [",
+         fmt_sf2(ci[1, "lwr.ci"]), sep, fmt_sf2(ci[1, "upr.ci"]), "]")
+}
+
 # This function will compute percentages and confidence intervals for specific variables and format them.
 count_prop_ci <- function(data, ..., ci_method) {
   columns <- enquos(...)
@@ -101,6 +117,7 @@ count_prop_ci_by <- function(data, ..., group, ci_method) {
     ungroup() %>%
     select(!!grp, !!!cols, n, N, percent, ci_lwr, ci_upr, report)
 }
+
 ```
 
 # Load data
@@ -108,6 +125,13 @@ count_prop_ci_by <- function(data, ..., group, ci_method) {
 ```{r}
 # load the processed data which has coding differences resolved.
 d <- read_excel(here('data','processed','coding_differences_resolved.xlsx'), col_types = 'text')
+
+# load some additional data created in response to a reviewer request — specifically classification of reported preregistrations as retrospective or prospective.
+d_prereg <- read_csv(here('analysis', 'prereg_prospective.csv'))
+
+# combine the data on propsective/retrospective preregistrationsw with the main dataset
+d <- left_join(d, d_prereg, by = c("article_id", "coder")) %>%
+  relocate(prereg_prospective, .after = prereg_access_detail)
 ```
 
 # Select consensus data only
@@ -136,7 +160,6 @@ excluded_all <- sum(excluded_english, excluded_clinical, excluded_access, exclud
 d_eligible <- d_consensus %>% filter(eligible_english == "YES", eligible_clinical == "YES", eligible_access == "YES", eligible_empirical == "YES")
 ```
 
-
 We screened `r nrow(d_consensus)` randomly sampled articles and excluded `r excluded_all` (not English, n = `r excluded_english`; not clinical psychology, n = `r excluded_clinical`; not accessible, n = `r excluded_access`; not empirical, n = `r excluded_empirical`). This left `r nrow(d_eligible)` eligible articles (2012, n = `r d_eligible %>% filter(year == "2012") %>% nrow()`; 2018, n = `r d_eligible %>% filter(year == "2018") %>% nrow()`; 2024, n = `r d_eligible %>% filter(year == "2024") %>% nrow()`). This sample size was slightly less than our target of 200 eligible articles per year (N = 600) because a few articles included by one coder were excluded by the other (and vice versa).
   We classified the `r nrow(d_eligible)` eligible articles as primary research (n = `r d_eligible %>% filter(research_design == "Primary research study") %>% nrow()`), secondary research (n = `r d_eligible %>% filter(research_design == "Secondary analysis") %>% nrow()`), or both (n = `r d_eligible %>% filter(research_design == "Primary research study, Secondary analysis") %>% nrow()`). We classified data types as quantitative (n = `r d_eligible %>% filter(type_of_data == "Quantitative") %>% nrow()`), qualitative (n = `r d_eligible %>% filter(type_of_data == "Qualitative") %>% nrow()`), or both (n = `r d_eligible %>% filter(type_of_data == "Qualitative, Quantitative") %>% nrow()`). Subgroup analyses based on different research and data types are available in Supplementary Information X.
 
@@ -153,23 +176,27 @@ prereg_statement_by_year <- d_eligible %>%
 # Functional overall
 prereg_functional_overall <- d_eligible %>%
   mutate(prereg_access_status = factor(prereg_access_status, levels = c("NO", "YES")), # show zero percentages too
-         prereg_access_status = fct_na_value_to_level(prereg_access_status, level = "NO")) %>% # convert NAs to "NO"
-  count_prop_ci(prereg_access_status, ci_method = "wilson")
+         prereg_access_status = fct_na_value_to_level(prereg_access_status, level = "NO"), # convert NAs to "NO"
+         prereg_functional = case_when(prereg_prospective == "prospective" & prereg_access_status == "YES" ~ "YES",
+                                      TRUE ~ "NO")) %>%
+  count_prop_ci(prereg_functional, ci_method = "wilson")
 
 # Functional by year
 prereg_functional_by_year <- d_eligible %>%
   mutate(prereg_access_status = factor(prereg_access_status, levels = c("NO", "YES")), # show zero percentages too
-         prereg_access_status = fct_na_value_to_level(prereg_access_status, level = "NO")) %>% # convert NAs to "NO"
-  count_prop_ci_by(prereg_access_status, group = year, ci_method = "wilson")
+         prereg_access_status = fct_na_value_to_level(prereg_access_status, level = "NO"),  # convert NAs to "NO"
+         prereg_functional = case_when(prereg_prospective == "prospective" & prereg_access_status == "YES" ~ "YES",
+                                      TRUE ~ "NO")) %>%
+  count_prop_ci_by(prereg_functional, group = year, ci_method = "wilson")
 
 # Reasons for non-functional
 prereg_non_functional_reasons <- d_eligible %>%
-  filter(prereg_access_status == "NO") %>%
-  count(prereg_access_detail, .drop = FALSE)
+  filter(prereg_access_status == "NO" | prereg_prospective != "prospective") %>%
+  count(prereg_access_detail, prereg_prospective, .drop = FALSE)
 
 # Access method
 prereg_access_overall <- d_eligible %>%
-  filter(prereg_statement == "YES — the statement says that there is a preregistration", prereg_access_status == "YES") %>%
+  filter(prereg_statement == "YES — the statement says that there is a preregistration", prereg_access_status == "YES", prereg_prospective == "prospective") %>%
   count(prereg_access_method, .drop = FALSE)
 ```
 
@@ -178,10 +205,10 @@ prereg_access_overall <- d_eligible %>%
 `r prereg_statement_overall %>% filter(prereg_statement == "NO — there is no statement about preregistration") %>% pull(report)` articles did not contain a statement about preregistration, `r prereg_statement_overall %>% filter(prereg_statement == "YES — the statement says that there is no preregistration") %>% pull(report)` articles stated that there was no preregistration, and the remaining `r prereg_statement_overall %>% filter(prereg_statement == "YES — the statement says that there is a preregistration") %>% pull(report)` articles stated that there was a preregistration.
 
 ## Functional preregistration
-Of the `r prereg_statement_overall %>% filter(prereg_statement == "YES — the statement says that there is a preregistration") %>% pull(n)` articles that stated there was a preregistration, we could not access the preregistration for `r d_eligible %>% count(prereg_statement, prereg_access_status) %>% filter(prereg_statement == "YES — the statement says that there is a preregistration", prereg_access_status == "NO") %>% pull(n)` articles, due to broken links (n = `r prereg_non_functional_reasons %>% filter(prereg_access_detail == "Broken link / ID") %>% pull(n)`) or unclear access instructions (n =  `r prereg_non_functional_reasons %>% filter(prereg_access_detail == "Unclear access instructions") %>% pull(n)`). Thus, the overall prevalence of functional preregistration was `r prereg_functional_overall %>% filter(prereg_access_status == "YES") %>% pull(report)` articles.
+Of the `r prereg_statement_overall %>% filter(prereg_statement == "YES — the statement says that there is a preregistration") %>% pull(n)` articles that stated there was a preregistration, we could not access the preregistration for `r d_eligible %>% count(prereg_statement, prereg_access_status) %>% filter(prereg_statement == "YES — the statement says that there is a preregistration", prereg_access_status == "NO") %>% pull(n)` articles, due to broken links (n = `r prereg_non_functional_reasons %>% filter(prereg_access_detail == "Broken link / ID") %>% pull(n)`) or unclear access instructions (n =  `r prereg_non_functional_reasons %>% filter(prereg_access_detail == "Unclear access instructions") %>% pull(n)`). An additional `r prereg_non_functional_reasons %>% filter(prereg_prospective == "retrospective") %>% pull(n)` articles had been registered retrospectively, and therefore did not meet our definition of a preregistration. Thus, the overall prevalence of functional preregistration was `r prereg_functional_overall %>% filter(prereg_functional == "YES") %>% pull(report)` articles.
 
 ## Use of preregistration over time
-The prevalence of functional preregistration increased over time (Figure 1). Specifically, we identified functional preregistrations for `r prereg_functional_by_year %>% filter(year == "2012", prereg_access_status == "YES") %>% pull(report)` articles in 2012, `r prereg_functional_by_year %>% filter(year == "2018", prereg_access_status == "YES") %>% pull(report)` articles in 2018, and `r prereg_functional_by_year %>% filter(year == "2024", prereg_access_status == "YES") %>% pull(report)` articles in 2024.
+We identified functional preregistrations for `r prereg_functional_by_year %>% filter(year == "2012", prereg_functional == "YES") %>% pull(report)` articles in 2012, `r prereg_functional_by_year %>% filter(year == "2018", prereg_functional == "YES") %>% pull(report)` articles in 2018, and `r prereg_functional_by_year %>% filter(year == "2024", prereg_functional == "YES") %>% pull(report)` articles in 2024, a change of `r pp_change(prereg_functional_by_year, prereg_functional == "YES")` between 2012 and 2024 (Figure 1).
   
 ## Preregistration registries
 The most commonly used registry for functional preregistration was `r prereg_access_overall %>% filter(n == max(n)) %>% pull(prereg_access_method)` (n = `r prereg_access_overall %>% filter(n == max(n)) %>% pull(n)` articles) with other platforms each accounting for less than `r prereg_access_overall %>% arrange(desc(n)) %>% slice(2) %>% mutate(n = n+1) %>% pull(n)` articles (for details, see Supplementary Table Z). No articles were `r #prereg_access_overall %>% filter(prereg_access_method == "Registered Report") %>% nrow()` Registered Reports.
@@ -234,7 +261,7 @@ The vast majority of articles did not share any measurement instruments; however
 Of the `r measures_statement_overall %>% filter(measures_statement == "YES — the statement says that all or some measures are available") %>% pull(n)` articles which stated that at least one primary measurement instrument was available, we could not access the instrument in `r d_eligible %>% count(measures_statement, measures_access_status) %>% filter(measures_statement == "YES — the statement says that all or some measures are available", measures_access_status == "NO") %>% pull(n)` cases, because we could not find any measurement instrument at the provided link (n = `r measures_non_functional_reasons %>% filter(measures_access_detail == "Cannot find measures") %>% pull(n)`), a fee was required (n = `r measures_non_functional_reasons %>% filter(measures_access_detail == "Fee required") %>% pull(n)`), or a link was broken (n = `r measures_non_functional_reasons %>% filter(measures_access_detail == "Broken link") %>% pull(n)`). Thus, the overall prevalence of articles functionally sharing at least one measurement instrument (including the `r measures_statement_overall %>% filter(measures_statement == "YES — no explicit statement but measures found") %>% pull(n)` articles where we incidentally found a measurement instrument) was `r measures_functional_overall %>% filter(measures_access_status == "YES") %>% pull(report)` articles. 
 
 ## Availability of measurement instruments over time
-Functional sharing of primary measurement instruments has increased over time (Figure 1). Specifically, we found functional sharing of at least one primary measurement instrument for `r measures_functional_by_year %>% filter(year == "2012", measures_access_status == "YES") %>% pull(report)` articles in 2012, `r measures_functional_by_year %>% filter(year == "2018", measures_access_status == "YES") %>% pull(report)` articles in 2018, and `r measures_functional_by_year %>% filter(year == "2024", measures_access_status == "YES") %>% pull(report)` articles in 2024.
+We identified functional sharing of at least one primary measurement instrument for `r measures_functional_by_year %>% filter(year == "2012", measures_access_status == "YES") %>% pull(report)` articles in 2012, `r measures_functional_by_year %>% filter(year == "2018", measures_access_status == "YES") %>% pull(report)` articles in 2018, and `r measures_functional_by_year %>% filter(year == "2024", measures_access_status == "YES") %>% pull(report)` articles in 2024, a change of `r pp_change(measures_functional_by_year, measures_access_status == "YES")` between 2012 and 2024 (Figure 1).
 
 ## Justifications for restricting access to measurement instruments
 Of the `r d_eligible %>% filter(measures_statement %in% c("YES — the statement says that the measures are not available", "UNCLEAR — the statement says that the measures are available on request")) %>% nrow()` articles that restricted access (i.e., said measurement instruments were only available on request or explicitly stated that measurement instruments were not available) `r measures_reasons_overall %>% filter(measures_statement %in% c("YES — the statement says that the measures are not available", "UNCLEAR — the statement says that the measures are available on request"), measures_access_restrictions == "YES") %>% pull(n) %>% sum()` provided a reason for limiting access.
@@ -293,7 +320,7 @@ The vast majority of articles did not share any raw or primary level data; howev
 Of the `r data_statement_overall %>% filter(data_statement == "YES — the statement says that the data are available") %>% pull(n)` articles that said data were available, we could not access the data in `r d_eligible %>% count(data_statement, data_access_status) %>% filter(data_statement == "YES — the statement says that the data are available", data_access_status == "NO") %>% pull(n)` cases, because we could not find any data at the provided link (n = `r data_non_functional_reasons %>% filter(data_access_detail == "Cannot find data") %>% pull(n)`), unclear access instructions (n = `r data_non_functional_reasons %>% filter(data_access_detail == "Unclear access instructions") %>% pull(n)`), a link was broken (n = `r data_non_functional_reasons %>% filter(data_access_detail == "Broken link") %>% pull(n)`), or access was restricted (n = `r data_non_functional_reasons %>% filter(data_access_detail == "Access restricted") %>% pull(n)`). Thus, the overall prevalence of articles functionally sharing raw/primary data was `r data_functional_overall %>% filter(data_access_status == "YES") %>% pull(report)` articles. 
 
 ## Availability of data over time
-There has been a modest increase in functional sharing of raw/primary data over time (Figure 1). Specifically, we found functional data sharing for `r data_functional_by_year %>% filter(year == "2012", data_access_status == "YES") %>% pull(report)` articles in 2012, `r data_functional_by_year %>% filter(year == "2018", data_access_status == "YES") %>% pull(report)` articles in 2018, and `r data_functional_by_year %>% filter(year == "2024", data_access_status == "YES") %>% pull(report)` articles in 2024.
+We found functional data sharing for `r data_functional_by_year %>% filter(year == "2012", data_access_status == "YES") %>% pull(report)` articles in 2012, `r data_functional_by_year %>% filter(year == "2018", data_access_status == "YES") %>% pull(report)` articles in 2018, and `r data_functional_by_year %>% filter(year == "2024", data_access_status == "YES") %>% pull(report)` articles in 2024, a change of `r pp_change(data_functional_by_year, data_access_status == "YES")` between 2012 and 2024 (Figure 1).
 
 ## Justifications for restricting access to data
 Of the `r d_eligible %>% filter(data_statement %in% c("UNCLEAR — the statement says that the data are available on request", "YES — the statement says that the data are not available")) %>% nrow()` articles that restricted data access (i.e., said data were only available on request or explicitly stated that data were not available), `r d_eligible %>% filter(data_statement %in% c("UNCLEAR — the statement says that the data are available on request", "YES — the statement says that the data are not available")) %>% filter(data_access_restrictions == "NO") %>% nrow()` did not provide a justification. Of the `r d_eligible %>% filter(data_statement %in% c("UNCLEAR — the statement says that the data are available on request", "YES — the statement says that the data are not available")) %>% filter(data_access_restrictions == "YES") %>% nrow()` articles that did provide a justification for restricting access, the justifications were participant privacy/confidentiality (n = `r data_reasons_type %>% filter(data_access_restrictions_type == "Privacy/confidentiality") %>% pull(n)`), participants were not asked to consent to data sharing (n = `r data_reasons_type %>% filter(data_access_restrictions_type == "No consent") %>% pull(n)`), an ethics board did not permit data sharing (n = `r data_reasons_type %>% filter(data_access_restrictions_type == "Ethics board") %>% pull(n)`), a study sponsor did not permit data sharing (n = `r data_reasons_type %>% filter(data_access_restrictions_type == "Study sponsor") %>% pull(n)`), a data use agreement did not permit data sharing (n = `r data_reasons_type %>% filter(data_access_restrictions_type == "data use agreement") %>% pull(n)`), and the authors did not have permission to share (from an unspecified authority; n = `r data_reasons_type %>% filter(data_access_restrictions_type == "No permission (unclear from who)") %>% pull(n)`).
@@ -346,7 +373,7 @@ The vast majority of articles did not share analysis scripts; however, the preva
 Of the `r analysis_statement_overall %>% filter(analysis_statement == "YES — the statement says that the analysis scripts are available") %>% pull(n)` articles that said analysis scripts were available, we could not access the analysis scripts in `r d_eligible %>% count(analysis_statement, analysis_access_status) %>% filter(analysis_statement == "YES — the statement says that the analysis scripts are available", analysis_access_status == "NO") %>% pull(n)` cases, because we could not find any analysis scripts at the provided link (n = `r analysis_non_functional_reasons %>% filter(analysis_access_detail == "Cannot find analysis scripts") %>% pull(n)`) or the access instructions were unclear (n = `r analysis_non_functional_reasons %>% filter(analysis_access_detail == "Unclear access instructions") %>% pull(n)`). Thus, the overall prevalence of articles functionally sharing analysis scripts (including the `r analysis_statement_overall %>% filter(analysis_statement == "YES — no explicit statement but analysis scripts found") %>% pull(n)` articles where we incidentally found the analysis scripts) was `r analysis_functional_overall %>% filter(analysis_access_status == "YES") %>% pull(report)` articles. 
 
 ## Availability of analysis scripts over time
-There has been a modest increase in functional sharing of analysis scripts over time (Figure 1). Specifically, we found functional sharing of analysis scripts for `r analysis_functional_by_year %>% filter(year == "2012", analysis_access_status == "YES") %>% pull(report)` articles in 2012, `r analysis_functional_by_year %>% filter(year == "2018", analysis_access_status == "YES") %>% pull(report)` articles in 2018, and `r analysis_functional_by_year %>% filter(year == "2024", analysis_access_status == "YES") %>% pull(report)` articles in 2024.
+We found functional sharing of analysis scripts for `r analysis_functional_by_year %>% filter(year == "2012", analysis_access_status == "YES") %>% pull(report)` articles in 2012, `r analysis_functional_by_year %>% filter(year == "2018", analysis_access_status == "YES") %>% pull(report)` articles in 2018, and `r analysis_functional_by_year %>% filter(year == "2024", analysis_access_status == "YES") %>% pull(report)` articles in 2024, a change of `r pp_change(analysis_functional_by_year, analysis_access_status == "YES")` between 2012 and 2024 (Figure 1).
 
 ## Justifications for restricting access to analysis scripts
 Of the `r d_eligible %>% filter(analysis_statement %in% c("UNCLEAR — the statement says that the analysis scripts are available on request", "YES — the statement says that the analysis scripts are not available")) %>% nrow()` articles that restricted access to analysis scripts (i.e., said analysis scripts were only available on request or explicitly stated that analysis scripts were not available), `r d_eligible %>% filter(analysis_statement %in% c("UNCLEAR — the statement says that the analysis scripts are available on request", "YES — the statement says that the analysis scripts are not available")) %>% filter(analysis_access_restrictions == "YES") %>% nrow()` provided a justification. 
@@ -374,7 +401,7 @@ data_and_analysis_functional_by_year <- d_eligible %>%
   count_prop_ci_by(data_access_status, analysis_access_status, group = year, ci_method = "wilson")
 ```
 
-To gauge the potential computational reproducibility of articles, we also estimated the prevalence of articles that shared both raw/primary data *and* analysis scripts. Sharing of both data and analysis scripts increased from `r data_and_analysis_functional_by_year %>% filter(year == "2012", data_access_status == "YES", analysis_access_status == "YES") %>% pull(report)` articles in 2012, to `r data_and_analysis_functional_by_year %>% filter(year == "2018", data_access_status == "YES", analysis_access_status == "YES") %>% pull(report)` article in 2018, and `r data_and_analysis_functional_by_year %>% filter(year == "2024", data_access_status == "YES", analysis_access_status == "YES") %>% pull(report)` articles in 2024.
+To gauge the potential computational reproducibility of articles, we also estimated the prevalence of articles that shared both raw/primary data *and* analysis scripts. Sharing of both data and analysis scripts increased from `r data_and_analysis_functional_by_year %>% filter(year == "2012", data_access_status == "YES", analysis_access_status == "YES") %>% pull(report)` articles in 2012, to `r data_and_analysis_functional_by_year %>% filter(year == "2018", data_access_status == "YES", analysis_access_status == "YES") %>% pull(report)` article in 2018, and `r data_and_analysis_functional_by_year %>% filter(year == "2024", data_access_status == "YES", analysis_access_status == "YES") %>% pull(report)` articles in 2024, a change of `r pp_change(data_and_analysis_functional_by_year, data_access_status == "YES", analysis_access_status == "YES")` between 2012 and 2024.
 
 # Reporting guidelines
 
@@ -389,13 +416,14 @@ reporting_statement_by_year <- d_eligible %>%
 # Guideline type
 reporting_type_overall <- d_eligible %>%
   filter(reporting_statement == "YES — the statement discloses use of at least one reporting guideline") %>%
-  count(reporting_type)
+  mutate(reporting_type = recode_values(reporting_type, "Standards for Reporting Qualitative Research" ~ "SRQR", default = reporting_type)) %>%
+    count(reporting_type)
 ```
 ## Use of reporting guidelines
 The vast majority of articles did not use reporting guidelines; however, the use of reporting guidelines has increased modestly over time. Specifically, `r reporting_statement_overall %>% filter(reporting_statement == "NO — there is no statement related to reporting guidelines") %>% pull(report)` articles did not refer to a reporting guideline and the remaining `r reporting_statement_overall %>% filter(reporting_statement == "YES — the statement discloses use of at least one reporting guideline") %>% pull(report)` articles did refer to a reporting guideline. 
 
 ## Use of reporting guidelines over time
-There has been a modest increase in the use of reporting guidelines over time (Figure 1). Specifically, we found use of reporting guidelines in `r reporting_statement_by_year %>% filter(year == "2012", reporting_statement == "YES — the statement discloses use of at least one reporting guideline") %>% pull(report)` article in 2012, `r reporting_statement_by_year %>% filter(year == "2018", reporting_statement == "YES — the statement discloses use of at least one reporting guideline") %>% pull(report)` articles in 2018, and `r reporting_statement_by_year %>% filter(year == "2024", reporting_statement == "YES — the statement discloses use of at least one reporting guideline") %>% pull(report)` articles in 2024.
+We found use of reporting guidelines in `r reporting_statement_by_year %>% filter(year == "2012", reporting_statement == "YES — the statement discloses use of at least one reporting guideline") %>% pull(report)` article in 2012, `r reporting_statement_by_year %>% filter(year == "2018", reporting_statement == "YES — the statement discloses use of at least one reporting guideline") %>% pull(report)` articles in 2018, and `r reporting_statement_by_year %>% filter(year == "2024", reporting_statement == "YES — the statement discloses use of at least one reporting guideline") %>% pull(report)` articles in 2024, a change of `r pp_change(reporting_statement_by_year, reporting_statement == "YES — the statement discloses use of at least one reporting guideline")` between 2012 and 2024 (Figure 1).
 
 ## Types of reporting guidelines
 The most commonly used reporting guideline was `r reporting_type_overall %>% filter(n == max(n)) %>% pull(reporting_type)` (n = `r reporting_type_overall %>% filter(n == max(n)) %>% pull(n)` articles). Other reporting guidelines each accounted for less than `r reporting_type_overall %>% arrange(desc(n)) %>% slice(2) %>% mutate(n = n+1) %>% pull(n)` articles (for details, see Supplementary Table Z). 
@@ -424,7 +452,7 @@ funding_detail_overall <- d_eligible %>%
 `r funding_statement_overall %>% filter(funding_statement == "Yes") %>% pull(report)` articles contained a funding statement and the remaining `r funding_statement_overall %>% filter(funding_statement == "No") %>% pull(report)` articles did not. Of the `r funding_statement_overall %>% filter(funding_statement == "Yes") %>% pull(n)` articles that contained a funding statement, `r funding_detail_overall %>% filter(funding_statement == "YES — the statement discloses at least one source of funding") %>% pull(n)` disclosed at least one source of funding and `r funding_detail_overall %>% filter(funding_statement == "YES — the statement says that there was no relevant funding") %>% pull(n)` explicitly stated that there was no relevant funding.
 
 ## Funding statements over time
-We did not find evidence for increased use of funding statements over time (Figure 1). Specifically, we found funding statements in `r funding_statement_by_year %>% filter(year == "2012", funding_statement == "Yes") %>% pull(report)` articles in 2012, `r funding_statement_by_year %>% filter(year == "2018", funding_statement == "Yes") %>% pull(report)` articles in 2018, and `r funding_statement_by_year %>% filter(year == "2024", funding_statement == "Yes") %>% pull(report)` articles in 2024.
+We found funding statements in `r funding_statement_by_year %>% filter(year == "2012", funding_statement == "Yes") %>% pull(report)` articles in 2012, `r funding_statement_by_year %>% filter(year == "2018", funding_statement == "Yes") %>% pull(report)` articles in 2018, and `r funding_statement_by_year %>% filter(year == "2024", funding_statement == "Yes") %>% pull(report)` articles in 2024, a change of `r pp_change(funding_statement_by_year, funding_statement == "Yes")` between 2012 and 2024 (Figure 1).
 
 # Conflict of interest disclosures
 
@@ -450,7 +478,7 @@ coi_detail_overall <- d_eligible %>%
 `r coi_statement_overall %>% filter(coi_statement == "Yes") %>% pull(report)` articles contained a conflict of interest statement and the remaining `r coi_statement_overall %>% filter(coi_statement == "No") %>% pull(report)` articles did not. Of the `r coi_statement_overall %>% filter(coi_statement == "Yes") %>% pull(n)` articles that contained a conflict of interest statement, `r coi_detail_overall %>% filter(coi_statement == "YES — the statement discloses at least one conflict of interest") %>% pull(n)` disclosed at least one conflict of interest and `r coi_detail_overall %>% filter(coi_statement == "YES — the statement says that there were no conflicts of interest") %>% pull(n)` explicitly stated that there were no conflicts of interest.
 
 ## Conflict of interest statements over time
-There has been a substantial increase in the use of conflict of interest statements over time (Figure 1). Specifically, we found conflict of interest statements in `r coi_statement_by_year %>% filter(year == "2012", coi_statement == "Yes") %>% pull(report)` articles in 2012, `r coi_statement_by_year %>% filter(year == "2018", coi_statement == "Yes") %>% pull(report)` articles in 2018, and `r coi_statement_by_year %>% filter(year == "2024", coi_statement == "Yes") %>% pull(report)` articles in 2024.
+We found conflict of interest statements in `r coi_statement_by_year %>% filter(year == "2012", coi_statement == "Yes") %>% pull(report)` articles in 2012, `r coi_statement_by_year %>% filter(year == "2018", coi_statement == "Yes") %>% pull(report)` articles in 2018, and `r coi_statement_by_year %>% filter(year == "2024", coi_statement == "Yes") %>% pull(report)` articles in 2024, a change of `r pp_change(coi_statement_by_year, coi_statement == "Yes")` between 2012 and 2024 (Figure 1).
 
 # Plots
 
@@ -458,7 +486,7 @@ There has been a substantial increase in the use of conflict of interest stateme
  plot_data <- bind_rows(
 
   prereg_functional_by_year %>%
-    filter(prereg_access_status == "YES") %>%
+    filter(prereg_functional == "YES") %>%
     mutate(practice = "Preregistration", var = "prereg_functional", type = "functional") %>%
     select(year, practice, var, type, n, N, percent, ci_lwr, ci_upr),
 
@@ -597,28 +625,83 @@ d_ira_measures <- d_ira %>%
   count(measures_statement_BK, measures_statement_JB) %>%
   arrange(desc(n))
 
-# inter-rater agreement table
-d_ira %>%
-  summarise(across(c(Preregistration, Measures, Data, `Analysis scripts`, `Reporting guidelines`, Funding, `Conflicts of interest`), ~ mean(.x, na.rm = TRUE))) %>%
-  mutate(across(everything(), ~ signif(. * 100, digits = 2))) %>%
-  pivot_longer(cols = everything(), names_to = "Practice", values_to = "Inter-rater agreement (%)") %>%
-  kable(format = "html")
+# Gwet's AC1 for two coders. Like kappa, it compares observed agreement (pa) with agreement expected
+# by chance (pe), but it estimates chance agreement in a way that is less affected by one response option
+# being very common. pi_k is the proportion of all codes (both coders combined) in option k, and q is the
+# number of response options used.
+gwet_ac1 <- function(coder1, coder2) {
+  pa   <- mean(coder1 == coder2)
+  pi_k <- prop.table(table(c(coder1, coder2)))
+  q    <- length(pi_k)
+  pe   <- sum(pi_k * (1 - pi_k)) / (q - 1)
+  (pa - pe) / (1 - pe)
+}
+
+# Readable names for each coded variable, in the order they appear in the table
+practice_names <- c(
+  prereg_statement    = "Preregistration",
+  measures_statement  = "Measures",
+  data_statement      = "Data",
+  analysis_statement  = "Analysis scripts",
+  reporting_statement = "Reporting guidelines",
+  funding_statement   = "Funding",
+  coi_statement       = "Conflicts of interest"
+)
+
+irr_table <- d %>%
+  # first and second coders' codes for eligible articles
+  filter(article_id %in% d_eligible$article_id, coder %in% c("BK", "JB")) %>%
+  select(article_id, coder, all_of(vars)) %>%
+  # one row per article and variable, with one column per coder
+  pivot_longer(all_of(vars), names_to = "variable", values_to = "code") %>%
+  pivot_wider(names_from = coder, values_from = code) %>%
+  # only compare articles that both coders coded
+  filter(!is.na(BK), !is.na(JB)) %>%
+  group_by(variable) %>%
+  summarise(
+    agreement = mean(BK == JB) * 100,
+    # both coders' codes need the same set of response options
+    kappa = CohenKappa(factor(BK, levels = union(BK, JB)),
+                       factor(JB, levels = union(BK, JB))),
+    ac1 = gwet_ac1(BK, JB)
+  ) %>%
+  mutate(Practice = factor(practice_names[variable], levels = practice_names),
+         # rounded values for reporting
+         agreement = signif(agreement, 2),
+         kappa = sprintf("%.2f", kappa),
+         ac1 = sprintf("%.2f", ac1)) %>%
+  arrange(Practice)
+
+irr_table %>%
+  select(Practice,
+         `Inter-rater agreement (%)` = agreement,
+         `Cohen's κ` = kappa,
+         `Gwet's AC1` = ac1) %>%
+  kable(format = "html") %>%
+  kable_styling(full_width = FALSE)
+
+# Look up a value for the paragraph below, e.g. get_irr("Funding", "kappa")
+get_irr <- function(practice, column) {
+  irr_table %>% filter(Practice == practice) %>% pull(all_of(column))
+}
 ```
 
 Inter-rater agreement for disclosure statements was high (> 91%) for all variables except for measurement instrument availability (Supplementary Table D1). An examination of the coding differences for measurement instruments showed that for `r d_ira_measures %>% slice(1) %>% pull(n)` articles BK coded that measurement instruments were available and JB coded that they were not. For `r d_ira_measures %>% slice(2) %>% pull(n)` articles, BK used the “unclear” option and JB coded that measurement instruments were not available. Other types of coding differences accounted for fewer than `r d_ira_measures %>% slice(3) %>% pull(n) + 1` articles each. Team discussions highlighted that there were ambiguities in extraction form A (used by BK). TEH resolved these ambiguities and created extraction B (used by JB). Additionally, when coding was compared, TEH reviewed all cases where BK and JB were not in agreement that “NO — there is no measures availability statement”. In the revised coding, there had to be an explicit statement of availability of at least one primary measurement instrument. It was not sufficient for authors to only mention the source of measurement (e.g., by citing a third party). A brief or incomplete description of a measurement instrument also did not suffice — authors had to provide the  measurement instrument, or at least a complete version of the instrument (e.g., all questions from a survey instrument). In some cases, authors shared the questions used for some secondary measures, but did not share the primary measurement instrument. This also did not. If the authors did not clearly identify the primary measures themselves, T.E.H. inferred this by considering measures reported in the abstract to be primary measures). 
+
+Supplementary Table D1 also reports two statistics that adjust percentage agreement for agreement expected by chance: Cohen's κ and Gwet's AC1. The large differences between κ and percentage agreement for some variables arose because almost all articles fell into one response option (e.g., no statement about reporting guidelines). κ treats much of the agreement on that option as expected by chance, so its value depends mainly on agreement about the few remaining articles. AC1 estimates chance agreement in a way that is less affected by one option being very common, so it stays close to percentage agreement in these cases. For reporting guidelines, for example, percentage agreement was `r get_irr("Reporting guidelines", "agreement")`% and AC1 was `r get_irr("Reporting guidelines", "ac1")`, but κ was `r get_irr("Reporting guidelines", "kappa")`. The two statistics answer different questions: AC1 indicates that the coders agreed on most articles, whereas the low κ indicates that they often disagreed about the few articles that might have mentioned a reporting guideline. Most of these disagreements involved one coder selecting the option for a CONSORT-style flowchart without an explicit mention of a reporting guideline; we resolved these by counting only explicit mentions (Supplementary Table A1). The same pattern, to a lesser degree, explains the differences between the statistics for analysis scripts and preregistration. For measurement instruments, all three statistics were lower than for the other variables, reflecting the ambiguities in extraction form A described above. All coding disagreements were reviewed and resolved by TEH, so the reported estimates do not rely on either coder alone.
 
 ## Subgroup analyses based on research type and data type 
 
 ```{r}
 # Functional preregistration by research type (primary/secondary)
 prereg_functional_by_research_type <- d_eligible %>%
-  mutate(prereg_access_status = factor(prereg_access_status, levels = c("NO", "YES")), # show zero percentages too
-         prereg_access_status = fct_na_value_to_level(prereg_access_status, level = "NO")) %>% # convert NAs to "NO"
-
-  count(research_design, prereg_access_status, .drop = F) %>%
+  mutate(prereg_functional = case_when(prereg_prospective == "prospective" & prereg_access_status == "YES" ~ "YES",
+                                      TRUE ~ "NO")) %>%
+  count(research_design, prereg_functional, .drop = F) %>%
+  complete(research_design, prereg_functional, fill = list(n = 0)) %>%
   group_by(research_design) %>%
   mutate(N = sum(n), percent = signif((n/N)*100,2), report = paste0(n,'/',N,' (',percent,'%)')) %>%
-  filter(prereg_access_status == "YES") %>%
+  filter(prereg_functional == "YES") %>%
   mutate(research_design = factor(research_design),
          research_design = fct_recode(research_design, "Primary" = "Primary research study", "Secondary" = "Secondary analysis", "Both research types" = "Primary research study, Secondary analysis")) %>%
   select(research_design, report) %>%
@@ -626,12 +709,13 @@ prereg_functional_by_research_type <- d_eligible %>%
 
 # Functional preregistration by data type (quantitative, qualitative)
 prereg_functional_by_data_type <- d_eligible %>%
-  mutate(prereg_access_status = factor(prereg_access_status, levels = c("NO", "YES")), # show zero percentages too
-         prereg_access_status = fct_na_value_to_level(prereg_access_status, level = "NO")) %>% # convert NAs to "NO"
-  count(type_of_data, prereg_access_status, .drop = F) %>%
+  mutate(prereg_functional = case_when(prereg_prospective == "prospective" & prereg_access_status == "YES" ~ "YES",
+                                      TRUE ~ "NO")) %>%
+  count(type_of_data, prereg_functional, .drop = F) %>%
+  complete(type_of_data, prereg_functional, fill = list(n = 0)) %>%
   group_by(type_of_data) %>%
   mutate(N = sum(n), percent = signif((n/N)*100,2), report = paste0(n,'/',N,' (',percent,'%)')) %>%
-  filter(prereg_access_status == "YES") %>%
+  filter(prereg_functional == "YES") %>%
   mutate(type_of_data = factor(type_of_data),
          type_of_data = fct_recode(type_of_data, "Both data types" = "Qualitative, Quantitative")) %>%
   select(type_of_data, report) %>%
@@ -837,6 +921,57 @@ journal_list %>%
   kable(format = "html")
 ```
 
+Supplementary Table X: Sample composition by year
+
+```{r}
+# n (percentage of that year's articles), percentages to two significant figures
+fmt_n_pct <- function(k, N) paste0(k, " (", ifelse(k == 0, "0", fmt_sf2(100 * k / N)), "%)")
+
+# Journals that contributed at least one article in every year
+journals_all_years <- d_eligible %>%
+  distinct(journal_name, year) %>%
+  count(journal_name) %>%
+  filter(n == 3) %>%
+  pull(journal_name)
+
+composition_by_year <- d_eligible %>%
+  group_by(year) %>%
+  summarise(
+    N           = n(),
+    rt_primary  = sum(research_design == "Primary research study"),
+    rt_second   = sum(research_design == "Secondary analysis"),
+    rt_both     = sum(research_design == "Primary research study, Secondary analysis"),
+    dt_quant    = sum(type_of_data == "Quantitative"),
+    dt_qual     = sum(type_of_data == "Qualitative"),
+    dt_both     = sum(type_of_data == "Qualitative, Quantitative"),
+    n_journals  = n_distinct(journal_name),
+    all_years_j = sum(journal_name %in% journals_all_years),
+    .groups = "drop"
+  )
+
+supp_table_h1 <- composition_by_year %>%
+  transmute(
+    year, N,
+    `Research type: primary research`        = fmt_n_pct(rt_primary, N),
+    `Research type: secondary data analysis` = fmt_n_pct(rt_second, N),
+    `Research type: both`                    = fmt_n_pct(rt_both, N),
+    `Data type: quantitative`                = fmt_n_pct(dt_quant, N),
+    `Data type: qualitative`                 = fmt_n_pct(dt_qual, N),
+    `Data type: both`                        = fmt_n_pct(dt_both, N),
+    `Number of distinct journals`            = as.character(n_journals),
+    `Articles from journals represented in all three years` = fmt_n_pct(all_years_j, N)
+  ) %>%
+  mutate(year = paste0(year, " (n = ", N, ")")) %>%
+  select(-N) %>%
+  pivot_longer(-year, names_to = "Characteristic") %>%
+  pivot_wider(names_from = year, values_from = value)
+
+supp_table_h1 %>%
+  kable(format = "html") %>%
+  kable_styling(full_width = FALSE)
+```
+
+`r length(journals_all_years)` journals contributed articles in all three years.
 
 # Session Info
 
