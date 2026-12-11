@@ -408,10 +408,10 @@ To gauge the potential computational reproducibility of articles, we also estima
 ```{r}
 # Statements
 reporting_statement_overall <- d_eligible %>%
-  count_prop_ci(reporting_statement, ci_method = "sisonglaz")
+  count_prop_ci(reporting_statement, ci_method = "wilson")
 
 reporting_statement_by_year <- d_eligible %>%
-  count_prop_ci_by(reporting_statement, group = year, ci_method = "sisonglaz")
+  count_prop_ci_by(reporting_statement, group = year, ci_method = "wilson")
 
 # Guideline type
 reporting_type_overall <- d_eligible %>%
