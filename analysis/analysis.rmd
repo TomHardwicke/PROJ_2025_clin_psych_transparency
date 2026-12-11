@@ -127,7 +127,7 @@ count_prop_ci_by <- function(data, ..., group, ci_method) {
 d <- read_excel(here('data','processed','coding_differences_resolved.xlsx'), col_types = 'text')
 
 # load some additional data created in response to a reviewer request — specifically classification of reported preregistrations as retrospective or prospective.
-d_prereg <- read_csv(here('analysis', 'prereg_prospective.csv'))
+d_prereg <- read_csv(here('data','processed', 'prereg_prospective.csv'))
 
 # combine the data on propsective/retrospective preregistrationsw with the main dataset
 d <- left_join(d, d_prereg, by = c("article_id", "coder")) %>%
